@@ -1,0 +1,42 @@
+# 每天把上游 VIKINGYFY/OpenWRT-CI 的更新合并进本 fork
+# 时区：GitHub 定时任务用 UTC，19:00 UTC = 次日 03:00 北京时间
+name: SYNC-UPSTREAM
+
+on:
+  schedule:
+    - cron: '0 19 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@main
+        with:
+          fetch-depth: 0
+
+      - name: Merge upstream main
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git remote add upstream https://github.com/VIKINGYFY/OpenWRT-CI.git || true
+          git fetch --no-tags upstream main
+
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "上游没有新提交，跳过合并"
+            exit 0
+          fi
+
+          git merge --no-edit upstream/main
+          git push origin HEAD:main
+          echo "已同步到 $(git rev-parse --short HEAD)"
