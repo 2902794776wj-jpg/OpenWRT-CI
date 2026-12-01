@@ -1,5 +1,11 @@
 # 每天把上游 VIKINGYFY/OpenWRT-CI 的更新合并进本 fork
 # 时区：GitHub 定时任务用 UTC，19:00 UTC = 次日 03:00 北京时间
+#
+# 关于 workflows 权限：GITHUB_TOKEN 不允许推送 .github/workflows/ 下的文件改动，
+# 而上游经常改这些文件（Auto-Clean.yml、Cache-Clean.yml、WRT-CORE.yml…）。
+# 因此本脚本有两种模式：
+#   1) 配置了仓库 Secret：SYNC_TOKEN（带 Workflows 读写权限的 PAT）→ 完整合并上游
+#   2) 没配置 → 自动跳过 .github/workflows/ 的改动，其余文件照常同步（可零配置运行）
 name: SYNC-UPSTREAM
 
 on:
@@ -22,8 +28,12 @@ jobs:
         uses: actions/checkout@main
         with:
           fetch-depth: 0
+          # 有 PAT 就用 PAT（checkout 会把它写进 git 凭据，后续 push 才算 PAT 身份）
+          token: ${{ secrets.SYNC_TOKEN || github.token }}
 
       - name: Merge upstream main
+        env:
+          SYNC_TOKEN: ${{ secrets.SYNC_TOKEN }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
@@ -37,6 +47,33 @@ jobs:
             exit 0
           fi
 
-          git merge --no-edit upstream/main
-          git push origin HEAD:main
+          if [ -n "${SYNC_TOKEN:-}" ]; then
+            echo "MODE=full（使用 SYNC_TOKEN，包含 .github/workflows）"
+            git merge --no-edit upstream/main
+          else
+            echo "MODE=partial（未配置 SYNC_TOKEN，保留本地 .github/workflows）"
+            if ! git merge --no-commit --no-ff upstream/main; then
+              if [ -n "$(git ls-files -u)" ]; then
+                echo "::error::合并出现冲突，需要人工处理："
+                git status --short
+                exit 1
+              fi
+            fi
+            WF_CHANGED="$(git diff --cached --name-only -- .github/workflows || true)"
+            if [ -n "${WF_CHANGED}" ]; then
+              echo "::warning::未配置 SYNC_TOKEN，以下上游工作流改动被跳过：${WF_CHANGED}"
+              git checkout HEAD -- .github/workflows
+            fi
+            if git diff --cached --quiet; then
+              echo "除工作流外没有需要同步的内容，跳过"
+              git merge --abort 2>/dev/null || true
+              exit 0
+            fi
+            git commit -m "Merge upstream (跳过 .github/workflows)"
+          fi
+
+          if ! git push origin HEAD:main; then
+            echo "::error::推送被拒绝。若日志出现 without 'workflows' permission，请添加 SYNC_TOKEN Secret，或确认未修改 .github/workflows"
+            exit 1
+          fi
           echo "已同步到 $(git rev-parse --short HEAD)"
